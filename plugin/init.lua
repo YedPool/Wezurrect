@@ -1,23 +1,50 @@
 local wezterm = require("wezterm") --[[@as Wezterm]] --- this type cast invokes the LSP module for Wezterm
-local dev = wezterm.plugin.require("https://github.com/chrisgve/dev.wezterm")
 
 local pub = {}
 
+-- Pick this plugin's own cache directory from wezterm.plugin.list().
+-- wezterm caches by the URL the user supplied (NOT the redirect target), so
+-- the listed component may be the encoded cache-dir name or the decoded URL,
+-- in either case matched as a plain case-insensitive substring. Preference:
+-- this fork's cache first, then the upstream cache it was created from, then
+-- any other resurrect cache. Searching only for the upstream owner is the
+-- bug this replaces: with a fork URL in the config and a stale upstream
+-- cache still installed, selection resolved to the stale cache -- its
+-- submodules were loaded and state (including dated backups, which then
+-- grew without bound on Linux) was parked there, while the loaded fork's
+-- code never ran.
+local function select_plugin_path(entries)
+	for _, needle in ipairs({ "80avin", "yedpool", "urrect" }) do
+		for _, entry in ipairs(entries or {}) do
+			if
+				type(entry) == "table"
+				and type(entry.component) == "string"
+				and type(entry.plugin_dir) == "string"
+				and entry.plugin_dir ~= ""
+			then
+				if entry.component:lower():find(needle, 1, true) then
+					return entry.plugin_dir
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function init()
 	-- enable_sub_modules()
-	local opts = {
-		auto = true,
-		-- Substring(s) present in the encoded plugin path. wezterm caches by the
-		-- URL the user supplied (NOT the redirect target), so paths can be
-		-- "...sZsYedPoolsZsWezurrect" (canonical URL) OR
-		-- "...sZsYedPoolsZsresurrectsDswezterm" (README's redirected URL).
-		-- "YedPool" is the only substring common to both forms; it also
-		-- correctly excludes the upstream MLFlexer fork.
-		keywords = { "YedPool" },
-	}
-	local plugin_path = dev.setup(opts)
+	local sep = wezterm.target_triple:find("windows") and "\\" or "/"
+	local plugin_path = select_plugin_path(wezterm.plugin.list())
+	if not plugin_path then
+		wezterm.log_error("resurrect: could not find its plugin cache in wezterm.plugin.list()")
+		error("resurrect: plugin cache not found")
+	end
+	-- wezterm.plugin.require loads init.lua by path but does not add the
+	-- plugin dir to package.path; submodules resolve only through this.
+	package.path = package.path .. ";" .. plugin_path .. sep .. "plugin" .. sep .. "?.lua"
+	wezterm.log_info("resurrect: plugin_dir=" .. plugin_path)
 
-	local sep = require("resurrect.utils").separator
+	sep = require("resurrect.utils").separator
 	require("resurrect.state_manager").change_state_save_dir(plugin_path .. sep .. "state" .. sep)
 
 	-- Export submodules
@@ -221,5 +248,10 @@ function pub.setup(config, opts)
 		})
 	end
 end
+
+-- Expose internals for unit testing only
+pub._test = {
+	select_plugin_path = select_plugin_path,
+}
 
 return pub
